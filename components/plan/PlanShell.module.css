@@ -813,6 +813,35 @@
   position: relative;
 }
 
+.accountSwitch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+}
+
+.accountSwitch button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: rgba(242, 240, 236, 0.32);
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 300;
+  letter-spacing: 0.04em;
+  padding: 0;
+  transition: color 400ms var(--ease-out-expo);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.accountSwitch button:hover {
+  color: rgba(242, 240, 236, 0.7);
+}
+
+.accountSwitch .accountTabActive {
+  color: #f2f0ec;
+}
+
 .feedStats {
   display: flex;
   gap: 1.5rem;
@@ -992,8 +1021,8 @@
     padding: 1rem var(--page-gutter);
   }
 
-  .feedHeading h2 {
-    font-size: 1.3rem;
+  .accountSwitch button {
+    font-size: 1.15rem;
   }
 
   .errorBanner,

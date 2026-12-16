@@ -2,12 +2,12 @@ import { del } from '@vercel/blob'
 import { ObjectId, type Collection } from 'mongodb'
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
+import { planAccountFromRequest } from '@/lib/plan-accounts'
 import { getSession } from '@/lib/session'
 import type { PlanBoardResponse, PlanDraft } from '@/types/plan'
 
 export const dynamic = 'force-dynamic'
 
-const BOARD_KEY = 'marla-feed'
 const MAX_CAPTION_LENGTH = 2_200
 const MAX_DRAFTS = 60
 
@@ -71,13 +71,19 @@ function validBlobUrl(value: unknown): value is string {
   }
 }
 
-export async function GET() {
+function unknownAccount() {
+  return NextResponse.json({ error: 'Unknown Instagram account.' }, { status: 400 })
+}
+
+export async function GET(request: Request) {
   if (!(await requireAuth())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const account = planAccountFromRequest(request)
+  if (!account) return unknownAccount()
 
   const { posts, boards } = await collections()
-  const board = await boards.findOne({ key: BOARD_KEY })
+  const board = await boards.findOne({ key: account.boardKey })
   const ids = board?.draftIds ?? []
   const documents = ids.length > 0
     ? await posts.find({ _id: { $in: ids } }).toArray()
@@ -99,6 +105,8 @@ export async function POST(request: Request) {
   if (!(await requireAuth())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const account = planAccountFromRequest(request)
+  if (!account) return unknownAccount()
 
   let body: Record<string, unknown>
   try {
@@ -154,7 +162,7 @@ export async function POST(request: Request) {
   }
 
   const { posts, boards } = await collections()
-  const board = await boards.findOne({ key: BOARD_KEY })
+  const board = await boards.findOne({ key: account.boardKey })
   if ((board?.draftIds.length ?? 0) + documents.length > MAX_DRAFTS) {
     return NextResponse.json({ error: `The planner can hold up to ${MAX_DRAFTS} drafts.` }, { status: 400 })
   }
@@ -162,7 +170,7 @@ export async function POST(request: Request) {
   const inserted = await posts.insertMany(documents)
   const insertedIds = Object.values(inserted.insertedIds)
   await boards.updateOne(
-    { key: BOARD_KEY },
+    { key: account.boardKey },
     {
       $push: { draftIds: { $each: insertedIds, $position: 0 } },
       $set: { updatedAt: now },
@@ -185,6 +193,8 @@ export async function PATCH(request: Request) {
   if (!(await requireAuth())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const account = planAccountFromRequest(request)
+  if (!account) return unknownAccount()
 
   let body: Record<string, unknown>
   try {
@@ -201,7 +211,7 @@ export async function PATCH(request: Request) {
     if (!rawIds.every(id => typeof id === 'string' && ObjectId.isValid(id))) {
       return NextResponse.json({ error: 'Invalid draft order.' }, { status: 400 })
     }
-    const board = await boards.findOne({ key: BOARD_KEY })
+    const board = await boards.findOne({ key: account.boardKey })
     const currentIds = board?.draftIds.map(id => id.toHexString()) ?? []
     const requestedIds = rawIds as string[]
     if (
@@ -211,7 +221,7 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'The draft list changed. Refresh and try again.' }, { status: 409 })
     }
     await boards.updateOne(
-      { key: BOARD_KEY },
+      { key: account.boardKey },
       { $set: { draftIds: requestedIds.map(id => new ObjectId(id)), updatedAt: new Date() } },
     )
     return NextResponse.json({ ok: true })
@@ -223,7 +233,7 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Invalid grid offset.' }, { status: 400 })
     }
     await boards.updateOne(
-      { key: BOARD_KEY },
+      { key: account.boardKey },
       {
         $set: { gridOffset: offset, updatedAt: new Date() },
         $setOnInsert: { draftIds: [] },
@@ -329,6 +339,8 @@ export async function DELETE(request: Request) {
   if (!(await requireAuth())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const account = planAccountFromRequest(request)
+  if (!account) return unknownAccount()
 
   const id = new URL(request.url).searchParams.get('id') ?? ''
   if (!ObjectId.isValid(id)) {
@@ -337,7 +349,8 @@ export async function DELETE(request: Request) {
 
   const objectId = new ObjectId(id)
   const { posts, boards } = await collections()
-  const post = await posts.findOne({ _id: objectId })
+  const board = await boards.findOne({ key: account.boardKey, draftIds: objectId })
+  const post = board ? await posts.findOne({ _id: objectId }) : null
   if (!post) return NextResponse.json({ error: 'Draft not found.' }, { status: 404 })
 
   if (validBlobUrl(post.mediaUrl)) {
@@ -352,7 +365,7 @@ export async function DELETE(request: Request) {
   await Promise.all([
     posts.deleteOne({ _id: objectId }),
     boards.updateOne(
-      { key: BOARD_KEY },
+      { key: account.boardKey },
       { $pull: { draftIds: objectId }, $set: { updatedAt: new Date() } },
     ),
   ])
