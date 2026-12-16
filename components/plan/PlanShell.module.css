@@ -1021,8 +1021,18 @@
     padding: 1rem var(--page-gutter);
   }
 
+  /* Account switcher gets its own row; counts sit underneath */
+  .feedHeading {
+    flex-wrap: wrap;
+    row-gap: 0.75rem;
+  }
+
+  .feedHeading > div:first-child {
+    flex-basis: 100%;
+  }
+
   .accountSwitch button {
-    font-size: 1.15rem;
+    font-size: 1.3rem;
   }
 
   .errorBanner,
