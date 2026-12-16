@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { planAccountFromRequest } from '@/lib/plan-accounts'
 import { getSession } from '@/lib/session'
 import type { InstagramFeedResponse, InstagramMedia } from '@/types/plan'
 
@@ -21,8 +22,9 @@ interface GraphResponse {
 }
 
 // Graph error 190 means the token was revoked or expired (e.g. after a password change)
-const TOKEN_EXPIRED_MESSAGE =
-  'Instagram sign-in expired. Generate a new access token and update INSTAGRAM_ACCESS_TOKEN.'
+function tokenExpiredMessage(tokenEnv: string) {
+  return `Instagram sign-in expired. Generate a new access token and update ${tokenEnv}.`
+}
 
 function graphUrl(path: string) {
   const base = (process.env.INSTAGRAM_GRAPH_BASE_URL ?? 'https://graph.instagram.com').replace(/\/$/, '')
@@ -44,18 +46,24 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const token = process.env.INSTAGRAM_ACCESS_TOKEN
+  const account = planAccountFromRequest(request)
+  if (!account) {
+    return NextResponse.json({ error: 'Unknown Instagram account.' }, { status: 400 })
+  }
+  const fallbackUsername = account.handle
+
+  const token = process.env[account.tokenEnv]
   if (!token) {
     const response: InstagramFeedResponse = {
       connected: false,
-      username: process.env.INSTAGRAM_USERNAME ?? null,
+      username: fallbackUsername,
       items: [],
-      message: 'Add an Instagram access token to load Marla’s published feed.',
+      message: `Add ${account.tokenEnv} to load @${account.handle}’s published feed.`,
     }
     return NextResponse.json(response)
   }
 
-  const userId = process.env.INSTAGRAM_USER_ID ?? 'me'
+  const userId = process.env[account.userIdEnv] ?? 'me'
   const mediaUrl = graphUrl(`${userId}/media`)
   mediaUrl.searchParams.set(
     'fields',
@@ -78,9 +86,9 @@ export async function GET(request: Request) {
       if (mediaJson.error?.code === 190) {
         const response: InstagramFeedResponse = {
           connected: false,
-          username: process.env.INSTAGRAM_USERNAME ?? null,
+          username: fallbackUsername,
           items: [],
-          message: TOKEN_EXPIRED_MESSAGE,
+          message: tokenExpiredMessage(account.tokenEnv),
         }
         return NextResponse.json(response)
       }
@@ -105,8 +113,8 @@ export async function GET(request: Request) {
     const response: InstagramFeedResponse = {
       connected: true,
       username: profileResponse.ok
-        ? profileJson.username ?? process.env.INSTAGRAM_USERNAME ?? null
-        : process.env.INSTAGRAM_USERNAME ?? null,
+        ? profileJson.username ?? fallbackUsername
+        : fallbackUsername,
       items,
     }
     return NextResponse.json(response)

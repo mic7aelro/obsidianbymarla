@@ -30,9 +30,11 @@ import type {
   PlanBoardResponse,
   PlanDraft,
 } from '@/types/plan'
+import { DEFAULT_PLAN_ACCOUNT, findPlanAccount, PLAN_ACCOUNTS } from '@/lib/plan-accounts'
 import styles from './PlanShell.module.css'
 
 const UPLOAD_CONCURRENCY = 3
+const ACCOUNT_STORAGE_KEY = 'plan_account'
 const FEED_SKELETON_COUNT = 9
 
 const ACCEPTED_IMAGES = 'image/jpeg,image/png,image/webp,image/avif,image/gif,image/heic,image/heif,.heic,.heif'
@@ -118,6 +120,8 @@ function formatDate(value: string) {
 }
 
 export default function PlanShell() {
+  // Which Instagram account's plan is showing; null until read from the URL / last choice
+  const [accountId, setAccountId] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<PlanDraft[]>([])
   const [gridOffset, setGridOffset] = useState(0)
   const [feed, setFeed] = useState<InstagramMedia[]>([])
@@ -206,29 +210,58 @@ export default function PlanShell() {
     return true
   }, [])
 
+  const account = findPlanAccount(accountId) ?? DEFAULT_PLAN_ACCOUNT
+  // Lets a slow response for the previous account be dropped after switching
+  const accountRef = useRef(accountId)
+  accountRef.current = accountId
+
+  const planUrl = useCallback((path: string, params: Record<string, string> = {}) => {
+    const search = new URLSearchParams({ account: accountId ?? DEFAULT_PLAN_ACCOUNT.id, ...params })
+    return `${path}?${search}`
+  }, [accountId])
+
+  useEffect(() => {
+    let saved: string | null = null
+    try {
+      saved = window.localStorage.getItem(ACCOUNT_STORAGE_KEY)
+    } catch {}
+    const requested = new URLSearchParams(window.location.search).get('account')
+    const initial = PLAN_ACCOUNTS.find(item => item.id === requested)
+      ?? PLAN_ACCOUNTS.find(item => item.id === saved)
+      ?? DEFAULT_PLAN_ACCOUNT
+    setAccountId(initial.id)
+  }, [])
+
   const loadPlan = useCallback(async () => {
+    if (!accountId) return
     setLoadingPlan(true)
     try {
-      const response = await fetch('/api/plan', { cache: 'no-store' })
+      const response = await fetch(planUrl('/api/plan'), { cache: 'no-store' })
       if (handleUnauthorized(response)) return
       const data = await response.json() as PlanBoardResponse & { error?: string }
+      if (accountRef.current !== accountId) return
       if (!response.ok) throw new Error(data.error ?? 'The planner could not be loaded.')
       setDrafts(data.drafts)
       setGridOffset(data.gridOffset)
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'The planner could not be loaded.')
     } finally {
-      setLoadingPlan(false)
+      if (accountRef.current === accountId) setLoadingPlan(false)
     }
-  }, [handleUnauthorized])
+  }, [accountId, handleUnauthorized, planUrl])
 
   const loadInstagram = useCallback(async (refresh = false) => {
+    if (!accountId) return
     if (refresh) setRefreshingFeed(true)
     else setLoadingFeed(true)
     try {
-      const response = await fetch(`/api/plan/instagram${refresh ? '?fresh=1' : ''}`, { cache: 'no-store' })
+      const response = await fetch(
+        planUrl('/api/plan/instagram', refresh ? { fresh: '1' } : {}),
+        { cache: 'no-store' },
+      )
       if (handleUnauthorized(response)) return
       const data = await response.json() as InstagramFeedResponse & { error?: string }
+      if (accountRef.current !== accountId) return
       if (!response.ok) throw new Error(data.error ?? 'Instagram could not be loaded.')
       setFeed(data.items)
       setInstagramConnected(data.connected)
@@ -238,10 +271,31 @@ export default function PlanShell() {
       setInstagramConnected(false)
       setInstagramMessage(feedError instanceof Error ? feedError.message : 'Instagram could not be loaded.')
     } finally {
-      setLoadingFeed(false)
-      setRefreshingFeed(false)
+      if (accountRef.current === accountId) {
+        setLoadingFeed(false)
+        setRefreshingFeed(false)
+      }
     }
-  }, [handleUnauthorized])
+  }, [accountId, handleUnauthorized, planUrl])
+
+  function switchAccount(nextId: string) {
+    if (nextId === accountId) return
+    setAccountId(nextId)
+    setDrafts([])
+    setFeed([])
+    setInstagramUsername(null)
+    setInstagramMessage('')
+    setSelectedId(null)
+    setError('')
+    setLoadingPlan(true)
+    setLoadingFeed(true)
+    try {
+      window.localStorage.setItem(ACCOUNT_STORAGE_KEY, nextId)
+    } catch {}
+    const url = new URL(window.location.href)
+    url.searchParams.set('account', nextId)
+    window.history.replaceState(null, '', url)
+  }
 
   useEffect(() => {
     void loadPlan()
@@ -251,6 +305,7 @@ export default function PlanShell() {
   async function addFiles(incoming: FileList | null) {
     const candidates = Array.from(incoming ?? []).filter(isImageCandidate).slice(0, 12)
     if (candidates.length === 0) return
+    const startedFor = accountId
 
     setError('')
     setUploading(true)
@@ -280,7 +335,7 @@ export default function PlanShell() {
       )
 
       setUploadStatus('Saving to planner')
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items }),
@@ -288,6 +343,8 @@ export default function PlanShell() {
       if (handleUnauthorized(response)) return
       const data = await response.json() as { drafts?: PlanDraft[]; error?: string }
       if (!response.ok || !data.drafts) throw new Error(data.error ?? 'The posts could not be added.')
+      // Saved to the account they were picked for; don't show them if she has switched since
+      if (accountRef.current !== startedFor) return
       setDrafts(previous => [...data.drafts!, ...previous])
       setSelectedId(data.drafts[0]?.id ?? null)
     } catch (uploadError) {
@@ -340,7 +397,7 @@ export default function PlanShell() {
     })
     try {
       const image = await uploadImage(await normalizeImage(file), `images/plan/${Date.now()}-${draftId}`)
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'media', id: draftId, ...image }),
@@ -364,10 +421,11 @@ export default function PlanShell() {
 
   async function addPlaceholder() {
     if (addingBlank) return
+    const startedFor = accountId
     setError('')
     setAddingBlank(true)
     try {
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ placeholder: true }),
@@ -375,6 +433,7 @@ export default function PlanShell() {
       if (handleUnauthorized(response)) return
       const data = await response.json() as { drafts?: PlanDraft[]; error?: string }
       if (!response.ok || !data.drafts) throw new Error(data.error ?? 'The blank space could not be added.')
+      if (accountRef.current !== startedFor) return
       setDrafts(previous => [...data.drafts!, ...previous])
     } catch (blankError) {
       setError(blankError instanceof Error ? blankError.message : 'The blank space could not be added.')
@@ -385,7 +444,7 @@ export default function PlanShell() {
 
   async function saveOrder(nextDrafts: PlanDraft[], previousDrafts: PlanDraft[]) {
     try {
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'reorder', ids: nextDrafts.map(draft => draft.id) }),
@@ -421,7 +480,7 @@ export default function PlanShell() {
     const next = (gridOffset + 1) % 3
     setGridOffset(next)
     try {
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'offset', gridOffset: next }),
@@ -440,7 +499,7 @@ export default function PlanShell() {
     setSavingCaption(true)
     setError('')
     try {
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'caption', id: selectedDraft.id, caption }),
@@ -463,7 +522,7 @@ export default function PlanShell() {
   async function removeDraft(draftId: string) {
     setError('')
     try {
-      const response = await fetch(`/api/plan?id=${encodeURIComponent(draftId)}`, {
+      const response = await fetch(planUrl('/api/plan', { id: draftId }), {
         method: 'DELETE',
       })
       if (handleUnauthorized(response)) return
@@ -490,7 +549,7 @@ export default function PlanShell() {
       }
 
       setError('')
-      const response = await fetch('/api/plan', {
+      const response = await fetch(planUrl('/api/plan'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'clearMedia', id: draftId }),
@@ -603,7 +662,21 @@ export default function PlanShell() {
         <section className={styles.feedPanel} aria-labelledby="feed-heading">
           <div className={styles.feedHeading}>
             <div>
-              <h2 id="feed-heading">{instagramUsername ? `@${instagramUsername}` : '@marlizzlle'}</h2>
+              <h2 id="feed-heading" className="sr-only">@{account.handle} feed plan</h2>
+              <div className={styles.accountSwitch} role="tablist" aria-label="Instagram account">
+                {PLAN_ACCOUNTS.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={item.id === account.id}
+                    className={item.id === account.id ? styles.accountTabActive : undefined}
+                    onClick={() => switchAccount(item.id)}
+                  >
+                    @{item.handle}
+                  </button>
+                ))}
+              </div>
               <p>{instagramConnected ? 'Planned and published feed' : 'Planned feed preview'}</p>
             </div>
             <dl className={styles.feedStats}>
@@ -631,7 +704,6 @@ export default function PlanShell() {
                 <strong>Instagram feed is not connected</strong>
                 <p>{instagramMessage || 'Add the Instagram API credentials to the local environment.'}</p>
               </div>
-              <code>INSTAGRAM_ACCESS_TOKEN</code>
             </div>
           )}
 
@@ -921,7 +993,7 @@ export default function PlanShell() {
           </div>
 
           <div className={styles.lightboxMeta}>
-            <span>{instagramUsername ? `@${instagramUsername}` : '@marlizzlle'}</span>
+            <span>@{instagramUsername ?? account.handle}</span>
             <span>{formatDate(previewMedia.timestamp)}</span>
           </div>
         </div>
